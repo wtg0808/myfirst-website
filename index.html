@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>분실물 센터</title>
+  
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- 💡 Firebase SDK 라이브러리 추가 -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+</head>
+<body>
+
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback } = React;
+
+    // ⚠️ [중요] Firebase 콘솔에서 발급받은 본인의 정보로 꼭 변경해주세요!
+    // 변경하지 않으면 데이터가 저장되지 않고 에러가 발생합니다.
+    const firebaseConfig = {
+        apiKey: "AIzaSyAZQuDkw7knt6B_V-CKPAPSbAFniLAcrWM",
+        authDomain: "school-lostfound-5fde4.firebaseapp.com",
+        projectId: "school-lostfound-5fde4",
+        storageBucket: "school-lostfound-5fde4.firebasestorage.app",
+        messagingSenderId: "429501738818",
+        appId: "1:429501738818:web:f8773d46d6142b0eff22db",
+        measurementId: "G-V3NX0C0HBF"
+    };
+
+    // Firebase 초기화
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.firestore();
+
+    const ADMIN_PIN = "1004"; 
+
+    const CATEGORIES = [
+      { id: "electronics", label: "전자기기", pin: "#D64545", icon: "🎧" },
+      { id: "clothing", label: "의류/신발", pin: "#2F8F8B", icon: "🧥" },
+      { id: "stationery", label: "학용품", pin: "#E0A526", icon: "✏️" },
+      { id: "wallet", label: "지갑/현금", pin: "#7B4FA0", icon: "💳" },
+      { id: "etc", label: "기타", pin: "#4A6B8A", icon: "📦" },
+    ];
+
+    function catInfo(id) {
+      return CATEGORIES.find((c) => c.id === id) || CATEGORIES[CATEGORIES.length - 1];
+    }
+
+    function formatDate(d) {
+      if (!d) return "";
+      try {
+        const dt = new Date(d);
+        return `${dt.getFullYear()}.${String(dt.getMonth() + 1).padStart(2, "0")}.${String(dt.getDate()).padStart(2, "0")}`;
+      } catch {
+        return d;
+      }
+    }
+
+    function rotationFor(id) {
+      let hash = 0;
+      if(id) {
+        for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) % 1000;
+      }
+      return (hash % 5) - 2;
+    }
+
+    function LostAndFound() {
+      const [items, setItems] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [tab, setTab] = useState("board"); 
+      const [search, setSearch] = useState("");
+      const [filterCat, setFilterCat] = useState("all");
+      const [toast, setToast] = useState(null);
+
+      const [adminUnlocked, setAdminUnlocked] = useState(false);
+      const [pinInput, setPinInput] = useState("");
+      const [pinError, setPinError] = useState("");
+      const [contactModal, setContactModal] = useState(null);
+
+      const [form, setForm] = useState({
+        category: "electronics", title: "", location: "", keptLocation: "", foundDate: "", description: "", contact: "",
+      });
+      const [formError, setFormError] = useState("");
+      const [submitting, setSubmitting] = useState(false);
+
+      const showToast = useCallback((msg) => {
+        setToast(msg);
+        setTimeout(() => setToast(null), 2200);
+      }, []);
+
+      // 💡 실시간 서버 데이터 구독 (누구든 등록하면 내 폰에서도 실시간 새로고침됨)
+      useEffect(() => {
+        const unsubscribe = db.collection("lostitems")
+          .onSnapshot((snapshot) => {
+            const fetched = snapshot.docs.map(doc => ({
+              id: doc.id,
+              ...doc.data()
+            }));
+            setItems(fetched);
+            setLoading(false);
+          }, (error) => {
+            console.error(error);
+            showToast("데이터를 불러오는데 실패했습니다.");
+            setLoading(false);
+          });
+
+        return () => unsubscribe();
+      }, [showToast]);
+
+      async function handleSubmit(e) {
+        e.preventDefault();
+        setFormError("");
+        if (!form.title.trim() || !form.location.trim() || !form.keptLocation.trim() || !form.contact.trim()) {
+          setFormError("물건 이름, 발견 장소, 물건 맡긴 곳, 연락처는 필수입니다.");
+          return;
+        }
+        setSubmitting(true);
+        
+        try {
+          const newItem = {
+            category: form.category,
+            title: form.title.trim(),
+            location: form.location.trim(),
+            keptLocation: form.keptLocation.trim(),
+            foundDate: form.foundDate || new Date().toISOString().slice(0, 10),
+            description: form.description.trim(),
+            contact: form.contact.trim(),
+            status: "pending", 
+            createdAt: new Date().toISOString(),
+          };
+          
+          // 💡 서버(Firestore)에 저장
+          await db.collection("lostitems").add(newItem);
+          
+          setForm({ category: "electronics", title: "", location: "", keptLocation: "", foundDate: "", description: "", contact: "" });
+          showToast("등록 요청 완료! 학생회 승인 후 공개됩니다.");
+          setTab("board");
+        } catch (e) {
+          showToast("서버 저장 실패. config 설정을 확인하세요.");
+        } finally {
+          setSubmitting(false);
+        }
+      }
+
+      async function updateStatus(id, status) {
+        try {
+          // 💡 서버 데이터 업데이트
+          await db.collection("lostitems").doc(id).update({ status });
+          showToast(status === "approved" ? "게시판에 공개했어요." : status === "returned" ? "반환 처리 완료!" : "거절 처리 완료.");
+        } catch (e) {
+          showToast("상태 업데이트 실패");
+        }
+      }
+
+      async function deleteItem(id) {
+        try {
+          // 💡 서버 데이터 삭제
+          await db.collection("lostitems").doc(id).delete();
+          showToast("삭제했습니다.");
+        } catch (e) {
+          showToast("삭제 실패");
+        }
+      }
+
+      function tryUnlock(e) {
+        e.preventDefault();
+        if (pinInput === ADMIN_PIN) {
+          setAdminUnlocked(true);
+          setPinError("");
+        } else {
+          setPinError("PIN 번호가 틀렸습니다.");
+        }
+      }
+
+      const publicItems = items
+        .filter((it) => it.status === "approved" || it.status === "returned")
+        .filter((it) => (filterCat === "all" ? true : it.category === filterCat))
+        .filter((it) => {
+          const q = search.trim().toLowerCase();
+          if (!q) return true;
+          return it.title.toLowerCase().includes(q) || it.location.toLowerCase().includes(q) || (it.keptLocation && it.keptLocation.toLowerCase().includes(q)) || (it.description && it.description.toLowerCase().includes(q));
+        })
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+      const pendingItems = items.filter((it) => it.status === "pending").sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+      const approvedItems = items.filter((it) => it.status === "approved").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+      return (
+        <div style={styles.page}>
+          <style>{`
+            @import url('https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap');
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            body { margin: 0; background-color: #7C5A3E; }
+            .lf-btn { transition: transform .1s ease; cursor: pointer; }
+            .lf-btn:active { transform: scale(0.96); }
+            .no-scrollbar::-webkit-scrollbar { display: none; }
+            .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+            input, select, textarea { font-size: 16px !important; }
+          `}</style>
+
+          <header style={styles.header}>
+            <h1 style={styles.title}>🏫 분실물 센터</h1>
+            <p style={styles.subtitle}>주운 물건을 올리면 승인 후 게시판에 붙여드려요.</p>
+          </header>
+
+          <nav style={styles.tabBar}>
+            {[
+              { id: "board", label: "📌 게시판" },
+              { id: "register", label: "✍️ 등록하기" },
+              { id: "admin", label: "🔑 관리자" },
+            ].map((t) => (
+              <button key={t.id} className="lf-tab lf-btn" onClick={() => setTab(t.id)} style={{ ...styles.tabBtn, ...(tab === t.id ? styles.tabBtnActive : {}) }}>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+
+          <main style={styles.main}>
+            {loading && <p style={styles.dim}>로딩 중…</p>}
+
+            {!loading && tab === "board" && (
+              <>
+                <div style={styles.searchRow}>
+                  <input className="lf-input" style={styles.searchInput} placeholder="물건 이름, 장소, 보관처 검색…" value={search} onChange={(e) => setSearch(e.target.value)} />
+                </div>
+                
+                <div className="no-scrollbar" style={styles.chipRow}>
+                  <button className="lf-chip lf-btn" onClick={() => setFilterCat("all")} style={{ ...styles.chip, ...(filterCat === "all" ? styles.chipActive : {}) }}>전체</button>
+                  {CATEGORIES.map((c) => (
+                    <button key={c.id} className="lf-chip lf-btn" onClick={() => setFilterCat(c.id)} style={{ ...styles.chip, ...(filterCat === c.id ? { ...styles.chipActive, borderColor: c.pin } : {}) }}>
+                      {c.icon} {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                {publicItems.length === 0 ? (
+                  <div style={styles.emptyState}>
+                    <p style={{ margin: 0, fontSize: 15, fontWeight: 'bold' }}>게시된 분실물이 없습니다.</p>
+                  </div>
+                ) : (
+                  <div style={styles.board}>
+                    {publicItems.map((it) => {
+                      const c = catInfo(it.category);
+                      const rot = rotationFor(it.id);
+                      const returned = it.status === "returned";
+                      return (
+                        <div key={it.id} style={{ ...styles.card, transform: `rotate(${rot}deg)`, opacity: returned ? 0.6 : 1 }}>
+                          <div style={{ ...styles.pin, background: c.pin }} />
+                          {returned && <div style={styles.returnedStamp}>반환완료</div>}
+                          <div style={styles.cardIcon}>{c.icon}</div>
+                          <h3 style={styles.cardTitle}>{it.title}</h3>
+                          <p style={styles.cardMeta}>📍 발견: {it.location}</p>
+                          <p style={{...styles.cardMeta, fontWeight: 'bold', color: '#2F8F6F'}}>📦 보관: {it.keptLocation || "미기재"}</p>
+                          <p style={styles.cardMeta}>🗓 날짜: {formatDate(it.foundDate)}</p>
+                          {it.description && <p style={styles.cardDesc}>{it.description}</p>}
+                          {!returned && <button className="lf-btn" style={styles.claimBtn} onClick={() => setContactModal(it)}>주인 찾기 (연락처 보기)</button>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {!loading && tab === "register" && (
+              <form onSubmit={handleSubmit} style={styles.form}>
+                <label style={styles.label}>분류
+                  <select style={styles.select} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                    {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
+                  </select>
+                </label>
+                <label style={styles.label}>물건 이름 *<input style={styles.input} placeholder="예: 검정 에어팟 프로" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
+                <label style={styles.label}>발견 장소 *<input style={styles.input} placeholder="예: 3층 과학실 앞 복도" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></label>
+                <label style={styles.label}>물건 맡긴 곳 (현재 보관 장소) *<input style={styles.input} placeholder="예: 교무실 분실물함, 본인이 보관 중 등" value={form.keptLocation} onChange={(e) => setForm({ ...form, keptLocation: e.target.value })} /></label>
+                <label style={styles.label}>발견 날짜<input type="date" style={styles.input} value={form.foundDate} onChange={(e) => setForm({ ...form, foundDate: e.target.value })} /></label>
+                <label style={styles.label}>특징 설명<textarea style={styles.textarea} placeholder="색상, 케이스 스티커 모양 등 특징 적기" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+                <label style={styles.label}>등록자 연락처/이름 *<input style={styles.input} placeholder="예: 1학년 2반 김철수" value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></label>
+                {formError && <p style={styles.errorText}>{formError}</p>}
+                <button className="lf-btn" style={styles.submitBtn} disabled={submitting} type="submit">{submitting ? "등록 중…" : "학생회에 등록 요청하기"}</button>
+              </form>
+            )}
+
+            {!loading && tab === "admin" && (
+              <>
+                {!adminUnlocked ? (
+                  <form onSubmit={tryUnlock} style={styles.form}>
+                    <label style={styles.label}>학생회 관리자 PIN 번호
+                      <input style={styles.input} type="password" value={pinInput} onChange={(e) => setPinInput(e.target.value)} placeholder="PIN 번호를 입력하세요" />
+                    </label>
+                    {pinError && <p style={styles.errorText}>{pinError}</p>}
+                    <button className="lf-btn" style={styles.submitBtn} type="submit">인증하기</button>
+                  </form>
+                ) : (
+                  <>
+                    <section style={{ marginBottom: 28 }}>
+                      <h2 style={styles.sectionTitle}>승인 대기 목록 ({pendingItems.length})</h2>
+                      {pendingItems.length === 0 ? <p style={styles.dim}>대기 항목이 없습니다.</p> : pendingItems.map((it) => (
+                        <div key={it.id} style={styles.adminRow}>
+                          <div style={{ flex: 1 }}>
+                            <strong>{catInfo(it.category).icon} {it.title}</strong>
+                            <div style={styles.adminMeta}>📍 발견: {it.location} | 📦 보관: {it.keptLocation || "미기재"}</div>
+                            <div style={styles.adminMeta}>📞 연락처: {it.contact}</div>
+                          </div>
+                          <div style={styles.adminActions}>
+                            <button className="lf-btn" style={styles.approveBtn} onClick={() => updateStatus(it.id, "approved")}>승인</button>
+                            <button className="lf-btn" style={styles.rejectBtn} onClick={() => updateStatus(it.id, "rejected")}>거절</button>
+                          </div>
+                        </div>
+                      ))}
+                    </section>
+                    <section>
+                      <h2 style={styles.sectionTitle}>현재 게시 중 ({approvedItems.length})</h2>
+                      {approvedItems.length === 0 ? <p style={styles.dim}>게시물이 없습니다.</p> : approvedItems.map((it) => (
+                        <div key={it.id} style={styles.adminRow}>
+                          <div style={{ flex: 1 }}>
+                            <strong>{catInfo(it.category).icon} {it.title}</strong>
+                            <div style={styles.adminMeta}>📍 발견: {it.location} | 📦 보관: {it.keptLocation || "미기재"}</div>
+                          </div>
+                          <div style={styles.adminActions}>
+                            <button className="lf-btn" style={styles.approveBtn} onClick={() => updateStatus(it.id, "returned")}>반환</button>
+                            <button className="lf-btn" style={styles.rejectBtn} onClick={() => deleteItem(it.id)}>삭제</button>
+                          </div>
+                        </div>
+                      ))}
+                    </section>
+                  </>
+                )}
+              </>
+            )}
+          </main>
+
+          {contactModal && (
+            <div style={styles.modalOverlay} onClick={() => setContactModal(null)}>
+              <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+                <h3 style={{ marginTop: 0, fontSize: 18 }}>{contactModal.title}</h3>
+                <p style={styles.adminMeta}>이 물건을 보관/등록 중인 사람의 정보입니다. 연락하여 물건을 확인하세요.</p>
+                <div style={styles.contactBox}>{contactModal.contact}</div>
+                <button className="lf-btn" style={{ ...styles.submitBtn, padding: '10px 0', marginTop: 10 }} onClick={() => setContactModal(null)}>닫기</button>
+              </div>
+            </div>
+          )}
+          {toast && <div style={styles.toast}>{toast}</div>}
+        </div>
+      );
+    }
+
+    const CORK = "#7C5A3E"; const CORK_DARK = "#6A4C33"; const PAPER = "#FBF7EE"; const INK = "#2B2420";
+    const corkTexture = {
+      backgroundColor: CORK,
+      backgroundImage: `radial-gradient(circle at 20% 30%, rgba(0,0,0,0.12) 0, rgba(0,0,0,0.12) 2px, transparent 3px), radial-gradient(circle at 60% 70%, rgba(0,0,0,0.10) 0, rgba(0,0,0,0.10) 2px, transparent 3px), linear-gradient(${CORK}, ${CORK_DARK})`,
+      backgroundSize: "40px 40px, 55px 55px, 100% 100%",
+    };
+
+    const styles = {
+      page: { ...corkTexture, minHeight: "100vh", fontFamily: "'Nanum Gothic', sans-serif", color: INK, paddingBottom: 40 },
+      header: { textAlign: "center", padding: "24px 16px 12px" },
+      title: { fontSize: 26, color: PAPER, margin: 0, fontWeight: 800 },
+      subtitle: { color: "rgba(251,247,238,0.8)", fontSize: 13, marginTop: 6, marginBottom: 0 },
+      tabBar: { display: "flex", justifyContent: "center", gap: 6, padding: "12px 16px" },
+      tabBtn: { flex: 1, maxWidth: 120, textAlign: "center", fontWeight: 800, fontSize: 14, padding: "10px 0", borderRadius: 8, border: "1.5px solid rgba(251,247,238,0.3)", background: "rgba(0,0,0,0.15)", color: PAPER },
+      tabBtnActive: { background: PAPER, color: INK, borderColor: PAPER },
+      main: { maxWidth: 540, margin: "0 auto", padding: "0 14px" },
+      dim: { color: "rgba(251,247,238,0.8)", textAlign: "center", fontSize: 14 },
+      searchRow: { display: "flex", marginBottom: 12 },
+      searchInput: { flex: 1, padding: "12px", borderRadius: 8, border: "none", fontSize: 15 },
+      chipRow: { display: "flex", overflowX: "auto", gap: 6, paddingBottom: 12, marginBottom: 12, webkitOverflowScrolling: "touch" },
+      chip: { flex: "0 0 auto", padding: "8px 14px", borderRadius: 20, border: "1.5px solid rgba(251,247,238,0.4)", background: "rgba(0,0,0,0.15)", color: PAPER, fontSize: 13, fontWeight: 700 },
+      chipActive: { background: PAPER, color: INK },
+      emptyState: { background: "rgba(0,0,0,0.15)", border: "1.5px dashed rgba(251,247,238,0.3)", borderRadius: 12, padding: "30px 16px", textAlign: "center", color: PAPER },
+      board: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, paddingBottom: 20 },
+      card: { position: "relative", background: PAPER, borderRadius: 6, padding: "20px 12px 12px", boxShadow: "0 4px 8px rgba(0,0,0,0.25)", display: "flex", flexDirection: "column", justifyContent: "space-between" },
+      pin: { position: "absolute", top: -7, left: "50%", transform: "translateX(-50%)", width: 14, height: 14, borderRadius: "50%" },
+      cardIcon: { fontSize: 22, marginBottom: 2 }, cardTitle: { fontSize: 15, fontWeight: 800, margin: "0 0 4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, cardMeta: { fontSize: 11.5, margin: "1px 0", opacity: 0.8 }, cardDesc: { fontSize: 11.5, margin: "6px 0 4px", opacity: 0.7, lineHeight: 1.3 },
+      claimBtn: { marginTop: 8, width: "100%", padding: "8px 0", borderRadius: 6, border: "none", background: INK, color: PAPER, fontWeight: 800, fontSize: 11.5 },
+      returnedStamp: { position: "absolute", top: 8, right: 6, fontSize: 9, fontWeight: 800, color: "#B23A3A", border: "1.5px solid #B23A3A", borderRadius: 3, padding: "1px 4px", transform: "rotate(-10deg)" },
+      form: { background: PAPER, borderRadius: 10, padding: 16, display: "flex", flexDirection: "column", gap: 14, boxShadow: "0 6px 12px rgba(0,0,0,0.2)" },
+      label: { display: "flex", flexDirection: "column", gap: 4, fontSize: 13, fontWeight: 800 },
+      input: { padding: "10px", borderRadius: 6, border: "1.5px solid #D8CFBF", width: "100%" },
+      select: { padding: "10px", borderRadius: 6, border: "1.5px solid #D8CFBF", width: "100%", background: "white" },
+      textarea: { padding: "10px", borderRadius: 6, border: "1.5px solid #D8CFBF", minHeight: 60, width: "100%", resize: "none" },
+      submitBtn: { padding: "12px 0", borderRadius: 6, border: "none", background: "#E0A526", color: INK, fontWeight: 800, fontSize: 15 },
+      errorText: { color: "#B23A3A", fontSize: 12, fontWeight: 700, margin: 0 },
+      sectionTitle: { color: PAPER, fontSize: 16, marginBottom: 8, marginTop: 16 },
+      adminRow: { background: PAPER, borderRadius: 6, padding: "10px 12px", marginBottom: 8, display: "flex", flexDirection: "column", gap: 8, boxShadow: "0 2px 4px rgba(0,0,0,0.15)" },
+      adminMeta: { fontSize: 12, opacity: 0.7 }, adminActions: { display: "flex", gap: 6, width: "100%" },
+      approveBtn: { flex: 1, padding: "8px 0", borderRadius: 4, border: "none", background: "#2F8F6F", color: "white", fontWeight: 800, fontSize: 12 },
+      rejectBtn: { flex: 1, padding: "8px 0", borderRadius: 4, border: "none", background: "#B23A3A", color: "white", fontWeight: 800, fontSize: 12 },
+      modalOverlay: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, zIndex: 50 },
+      modalCard: { background: PAPER, borderRadius: 10, padding: 16, maxWidth: 300, width: "100%", textAlign: "center" },
+      contactBox: { background: "#eee", padding: "12px", borderRadius: 6, fontSize: 16, fontWeight: "bold", margin: "10px 0", color: "#000" },
+      toast: { position: "fixed", bottom: 20, left: "50%", transform: "translateX(-50%)", background: INK, color: PAPER, padding: "10px 16px", borderRadius: 20, fontSize: 13, fontWeight: 700, boxShadow: "0 4px 10px rgba(0,0,0,0.3)", zIndex: 60, whiteSpace: "nowrap" },
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<LostAndFound />);
+  </script>
+</body>
+</html>
